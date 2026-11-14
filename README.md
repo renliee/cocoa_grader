@@ -14,7 +14,7 @@ dibuang diam diam.
 
 ## Langkah dalam menjalankan program 
 
-Kami menggunakan Docker dan Docker Compose. Tidak perlu Python, GPU, atau install manual.
+Kami menggunakan Docker dan Docker Compose. Tidak memerlukan Python, GPU, atau install manual.
 
 ```bash
 git clone https://github.com/renliee/cocoa_grader.git
