@@ -1,20 +1,95 @@
 # KakaoLens
 
-Menghitung komposisi tingkat fermentasi satu lot biji kakao dari foto hasil *cut test*.
+KakaoLens is a computer vision application for assessing cocoa bean fermentation from smartphone photographs of cut-test samples. It combines classical image processing with a fine-tuned YOLO classifier to estimate the fermentation composition of a cocoa lot.
 
-Pengguna sasaran adalah pembeli dan pengolah kakao untuk pemeriksaan mutu lot masuk.
-Satu atau beberapa foto diunggah, tiap biji pada foto dipisahkan lalu
-diklasifikasi ke salah satu dari dua kelas: **Terfermentasi baik** atau
-**Kurang terfermentasi**. Hasilnya dilaporkan sebagai proporsi lot, bukan vonis per biji.
+Developed for the **COMPFEST 18 AI Innovation Challenge** (2026), a national AI competition organized by Universitas Indonesia, KakaoLens **ranked 1st in the preliminary round and achieved the 4th-highest score among eight finalists** in a competition with 593 teams.
 
-Sistem melaporkan indikasi, bukan vonis mutu, dan hanya menilai tingkat fermentasi.
-Parameter mutu lain seperti biji berjamur, berserangga, kotoran, atau berkecambah tidak
-dinilai. Biji yang terdeteksi tapi gagal dibaca selalu dilaporkan jumlahnya, tidak
-dibuang diam diam.
+![KakaoLens demo: the fermentation summary for 120 beans across eight photographs, the sample-size warning, and individual bean classifications](docs/images/kakaolens-demo.png)
 
-## Langkah dalam menjalankan program 
+## Overview
 
-Kami menggunakan Docker dan Docker Compose. Tidak memerlukan Python, GPU, atau install manual.
+Cocoa and chocolate producers use cut tests to assess the fermentation of incoming cocoa beans. The beans are sliced open, and their internal colour and structure are assessed visually. KakaoLens assists this process by automating bean detection, classification and counting across multiple photographs of a sampled lot.
+
+Before classification, users can review detected beans, check sample sufficiency, and replace or retake unsuitable photographs. The system classifies individual beans as **well fermented** or **poorly fermented** and aggregates the results into sample-level counts and percentages. Excluded candidates are reported separately and do not contribute to the fermentation percentages. Analysis reports can also be accessed via QR code.
+
+KakaoLens uses a project-specific binary classification scheme to provide an indication of fermentation composition rather than an official cocoa quality grade.
+
+## Evaluation results
+
+The final classifier was evaluated on a held-out set of 90 physical beans photographed under six acquisition conditions. All four classifiers were evaluated on the same 525 successfully segmented bean crops. Segmentation and classification performance were measured separately, and the final test was conducted only after model selection and preprocessing decisions had been finalized.
+
+| Model | Balanced accuracy (canonical) | Balanced accuracy (all conditions) | Reported time per bean |
+|---|---:|---:|---:|
+| Base classifier (public training data only) | 51.6% | 49.4% | 4.8 ms |
+| **KakaoLens (FT_E)** | **79.1%** | **60.7%** | **6.3 ms** |
+| GPT-6 Sol | 47.5% | 47.8% | 2.60 s |
+| Qwen3-VL 4B Instruct | 50.9% | 50.6% | 3.30 s |
+
+Balanced accuracy measures the average recall across both classes, accounting for class imbalance. FT_E reduced the base classifier's bias toward poorly fermented beans, achieving recall of 60.4% for well-fermented beans and 60.9% for poorly fermented beans across all six conditions. Both vision-language model baselines instead favoured the well-fermented class, particularly Qwen3-VL.
+
+**Robustness.** Compared with the canonical (controlled reference) condition, performance declined under more challenging acquisition conditions. Overexposure remains the most significant limitation, with balanced accuracy falling to 48.4%.
+
+The YOLO timings represent amortized per-bean batch preparation and prediction time, while vision-language model timings include HTTP and retry overhead. These are observed benchmark results, not a hardware-controlled comparison or end-to-end application latency. GPT-6 Sol incurred an API cost of approximately $1.27 per 1,000 beans at the time of evaluation; the local models incurred no API cost.
+
+Further reading: [Evaluation methodology and development report (Indonesian)](docs/evaluation-report.pdf) · [Final benchmark results](eval/results/final/test_comparison.md).
+
+## Dataset
+
+### Public training data
+
+The base classifier was developed using the [Image Datasets of Cocoa Beans for Taxonomy Nuances Evaluation](https://doi.org/10.17632/pcx7mj68yn.4) (Antunes, 2019), documented by [Santos et al. (2019)](https://doi.org/10.1016/j.dib.2019.104655). Each source dataset variant contains 1,400 images across 14 classes.
+
+Eight classes were selected and mapped to two fermentation categories: brown beans as well fermented, and partially purple, purple and slaty beans as poorly fermented, regardless of cut morphology. White-bean and physical-defect classes were excluded.
+
+Before class balancing, the selected dataset contained 800 images (200 well fermented, 600 poorly fermented), split into 560 training, 120 validation and 120 test images. The preliminary model was selected using a balanced 200:200 image subset and the preprocessing configuration described below.
+
+### Locally collected data
+
+Limited performance on locally captured smartphone photographs motivated the collection of a dataset more representative of the intended application.
+
+- **300 dried cocoa beans**, cut by hand and split into 120 training, 90 validation and 90 final-test beans.
+- The validation and final-test beans were photographed under six acquisition conditions: canonical, blur, low light, overexposure, rotation and warm lighting. Repeated captures of the same physical beans produced more than 1,000 labelled bean images. All conditions were captured physically rather than simulated through digital image manipulation.
+- Reference labels were assigned independently by three team members using shared visual criteria. Predominantly dark-brown interiors with clearly developed internal cracks were classified as well fermented. Final labels were determined by majority vote and fixed before model predictions were examined.
+
+![The same group of 15 validation beans photographed under canonical, blur, low-light, overexposed, rotated and warm-light conditions](docs/images/dataset-conditions.png)
+
+*Example of the same validation sample photographed under all six acquisition conditions.*
+
+## How it works
+
+1. **Bean segmentation.** An OpenCV-based pipeline identifies the white paper background and separates the beans using colour distance and watershed segmentation. Beans should be photographed in a single layer on white paper with adequate spacing. In count-based validation, the pipeline produced 538 detections for 540 expected beans, with exact counts in 35 of 36 photographs.
+2. **Fermentation classification.** Each segmented bean is prepared for a fine-tuned YOLO11n-cls model. Preprocessing masks the surrounding paper, pads the crop to a square, and applies colour correction using a green-channel adjustment and paper-based white balance. The classifier predicts one of the two fermentation classes.
+3. **Lot-level aggregation and reporting.** Predictions from multiple photographs are aggregated into class counts and percentages for the sampled lot. A sample-size indicator uses the 300-bean cut-test reference from SNI 2323:2008, while recognizing that sample representativeness also matters.
+
+The application uses **FastAPI** for its backend and a frontend built with HTML, CSS and JavaScript, served by nginx in the Docker setup. Reports are stored locally in SQLite. The image-processing pipeline is separated from the web framework, and the application can run on a CPU without a dedicated GPU.
+
+## Experimentation and key findings
+
+### Preliminary development
+
+- **Class balancing and input preprocessing.** An initial evaluation on 121 locally collected beans compared six combinations of balanced and imbalanced models and three preprocessing variants. The balanced classifier with background masking and green-channel correction achieved the highest macro recall and was selected as the preliminary model.
+- **Background and colour consistency.** White paper accounted for 28.6–37.6% of the original bean crops, unlike the black backgrounds in the training images. Masking the paper reduced this mismatch. Removing the green colour cast from the public training data decreased macro-F1 from 0.846 to 0.595, motivating colour correction at inference time instead.
+
+### Final-round development
+
+- **Fine-tuning strategy.** We compared full-model, classifier-head-only and partial-model fine-tuning. Partial fine-tuning achieved the highest canonical and aggregate balanced accuracy in the initial validation experiments.
+- **Robustness improvements.** The selected model, FT_E, combines partial fine-tuning and augmentation with paper-based colour normalization, while retaining the original background masking and green-channel correction. It was selected for its overall validation performance and balance between the two classes, despite continued limitations under overexposure.
+
+Evaluation runs record predictions, snapshots of the evaluation code, and hashes of model weights, labels and data. These artifacts make the reported final-round results traceable and auditable.
+
+## Team
+
+KakaoLens was developed by a three-person team.
+
+- **Renata Lie** — ML pipeline, bean segmentation, model fine-tuning, evaluation suite and backend development. Co-designed the test conditions and contributed to dataset acquisition.
+- **Chris Toper** — Frontend development, pitch deck, business model and financial planning. Co-authored the competition proposal and contributed to dataset acquisition.
+- **Steve** — Lead author of the competition proposal, UI design, evaluation methodology and reporting. Co-designed the test conditions and contributed to the development of the robustness evaluation logic.
+
+All three team members contributed to dataset annotation.
+
+## Getting started
+
+The recommended setup uses Docker and Docker Compose.
 
 ```bash
 git clone https://github.com/renliee/cocoa_grader.git
@@ -22,11 +97,15 @@ cd cocoa_grader
 docker compose up --build -d
 ```
 
-Buka `http://localhost:8080`.   
+- Application: `http://localhost:8080`
+- API documentation: `http://localhost:8000/docs`
 
-### Meninjau checkpoint saat ini tanpa Docker
+The initial build may take a few minutes while installing the CPU version of PyTorch. To stop the application, run `docker compose down`.
 
-Jalankan dua terminal PowerShell dari folder repository. Terminal pertama menjalankan API dan SQLite lokal:
+<details>
+<summary>Run without Docker (Windows)</summary>
+
+Start the API in the first terminal:
 
 ```powershell
 py -m venv .venv
@@ -34,233 +113,53 @@ py -m venv .venv
 .\.venv\Scripts\python backend/serve_local.py --port 8000
 ```
 
-Terminal kedua menjalankan frontend dan meneruskan `/api/` ke backend:
+Start the frontend in a separate terminal:
 
 ```powershell
 py frontend/serve.py --port 8081
 ```
 
-Buka `http://127.0.0.1:8081`. Data tersimpan di `data/kakaolens.sqlite3` dan tetap ada sesudah server dimulai ulang. Instalasi dependensi CV dapat memakan waktu karena PyTorch. Alur **pilih/tambah pemasok → informasi lot → foto/precheck → tinjau sampel → klasifikasi → hasil → finalisasi** sudah aktif; Riwayat dan Pemasok memakai SQLite. Pemasok wajib, sedangkan berat dan catatan opsional. Hasil yang belum difinalisasi tetap menjadi draft. Tekan Ctrl+C pada kedua terminal untuk berhenti. Jika `.venv` sudah ada, lewati perintah pembuatan venv.
+Open `http://127.0.0.1:8081`. Application data is stored in `data/kakaolens.sqlite3`.
 
-Server lokal tidak memuat ulang kode Python secara otomatis. Setelah perubahan backend atau `frontend/serve.py`, hentikan dan jalankan ulang kedua server, lalu muat ulang browser dengan Ctrl+F5. Migrasi SQLite diterapkan saat backend mulai; jangan hapus folder `data` untuk memperbarui aplikasi.
+To access a report via QR code from a phone, connect both devices to the same Wi-Fi network and use the host computer's LAN address. If address detection fails, set `KAKAO_PUBLIC_BASE_URL` to the appropriate LAN URL before starting the application.
 
-Status per nomor spesifikasi 1–82 ada di [docs/SPEC_COMPLIANCE.md](docs/SPEC_COMPLIANCE.md). Checkpoint dan prosedur uji manual ada di [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md). Tata kelola hasil, arsip/penghapusan lot, analitik pemasok, dan uji QR pada dua perangkat masih menunggu fase berikutnya.
+</details>
 
-Riwayat sekarang menyediakan **Revisi lot**: pilih lot final, periksa ulang sampel pada tahap 2, lalu simpan sebagai revisi berikutnya. Hasil lama tetap tersedia dan satu revisi dapat dipilih sebagai aktif. Dari Riwayat atau Detail Lot, **Ekspor laporan** membuka tautan digital per revisi, PDF, QR, dan label sederhana. Laporan digital memakai token acak dan dapat dibaca tanpa login; bagikan tautannya hanya kepada pihak yang boleh melihat hasil lot.
-
-Untuk demo QR pada ponsel lain, laptop dan ponsel harus berada di jaringan yang sama. Buka KakaoLens di laptop melalui alamat LAN-nya (misalnya `http://192.168.1.20:8080` untuk Compose atau port `8081` untuk server lokal). Tautan laporan dan QR memakai alamat tersebut secara otomatis. Server lokal juga mendeteksi alamat LAN ketika dibuka lewat `127.0.0.1`; frontend lokal menerima koneksi LAN secara default.
-
-Jika ada beberapa antarmuka jaringan, proxy publik, atau alamat otomatis tidak dapat dijangkau, tetapkan asal publik secara eksplisit sebelum menjalankan server, misalnya:
-
-```powershell
-$env:KAKAO_PUBLIC_BASE_URL = 'http://192.168.1.20:8080'
-docker compose up --build -d
-```
-
-Buka tautan hasil pindai dari ponsel. Pastikan port frontend dapat diakses dan jaringan Wi-Fi tidak mengisolasi perangkat. Saat memakai Compose dari `127.0.0.1`, buka ulang halaman melalui alamat LAN atau tetapkan variabel di atas; alamat antarmuka kontainer tidak dapat dipakai sebagai alamat ponsel. Mengubah alamat setelah mencetak label memerlukan pencetakan QR ulang.
-
-Build untuk pertama kalinya memakan waktu beberapa menit karena memasang PyTorch versi CPU. Kontainer
-frontend sengaja menunggu backend lolos healthcheck sebelum dijalankan, jadi halaman baru
-bisa dibuka setelah model selesai dimuat. 
-
-Memantau prosesnya :
+### Tests
 
 ```bash
-docker compose logs -f backend
+python -m unittest discover -s backend/tests -v
+node --test frontend/tests/*.mjs
 ```
 
-Backend mencatat tiap tahap ke stdout: model yang dimuat beserta nama kelasnya saat
-startup, lalu per permintaan berupa nama tiap foto, durasi segmentasi dan klasifikasi,
-serta hitungan biji dari masing masing tahap. Angkanya sama dengan yang tampil di
-halaman. Permintaan healthcheck tidak ikut dicatat supaya log tidak tenggelam oleh baris
-berulang tiap 10 detik.
-
-Menghentikan:
+### Evaluation suite
 
 ```bash
-docker compose down
+python -m eval.run --task seg --split val --run my_seg_run
+python -m eval.run --task cls --split val --model backend/weights/best.pt --run my_cls_run
 ```
 
-Backend dapat diakses melalui `http://localhost:8000`, dengan dokumentasi API
-interaktif di `http://localhost:8000/docs`.
+Use `--split test --final` only after model and preprocessing decisions have been finalized. Results are saved in `eval/results/`.
 
-## Arsitektur 
+The full locally collected photographs and labels are not distributed with this repository. A fresh clone can inspect the saved evaluation artifacts but cannot rerun the original experiments without the dataset.
 
-Terbagi menjadi 3 lapis terpisah, masing masing dengan tanggung jawab tunggal :
+See the [evaluation documentation](eval/README.md) for further details.
 
-```
-frontend/          HTML, CSS, JS vanilla, dijalankan dengan nginx
-backend/main.py    HTTP layers, satu satunya file yang mengimpor FastAPI
-backend/core/      pipeline utama, bebas framework
-```
+## Repository structure
 
-`ml/` tidak termasuk di dalamnya. Isinya notebook pelatihan dan bukti evaluasi, tidak ikut
-ke dalam image Docker dan tidak dipanggil saat inferensi.
-
-`backend/core/` tidak mengimpor FastAPI sama sekali. Setiap modul di dalamnya bisa
-dijalankan langsung dari terminal untuk diperiksa terpisah dari server:
-
-```bash
-cd backend
-python core/segment.py tests/images/tray_real_01.jpg
-python core/classify.py weights/best.pt crops/
+```text
+backend/core/      Image segmentation, classification and aggregation pipeline
+backend/main.py    FastAPI application
+frontend/          HTML, CSS and JavaScript frontend
+eval/              Evaluation suite and saved results
+ml/                Base model training, fine-tuning and initial local evaluation
+docs/              Supplementary evaluation report and README visuals
 ```
 
-Kemudian `segment.py` akan menghasilkan `<nama>_vis.jpg` (kotak bernomor per biji), `<nama>_mask.jpg`
-(mask biner), dan folder `crops/` berisi potongan tiap biji. `classify.py` kemudian
-akan membaca folder itu.
+## Model version
 
-nginx menampilkan `index.html` secara statis dan meneruskan `/api/` ke kontainer backend.
-Batas waktu proxy dinaikkan ke 300 detik karena segmentasi dan klasifikasi puluhan biji
-di CPU tidak selesai dalam batas normal bawaan nginx.
+Final model: `FT_E`
 
-## Alur pipeline
+Model weights (SHA-256): `963200b87a498bff272d7ceecb79d2db67f28a7cfdf44feddb61b2ca13508e29`
 
-1. **`segment.py`** memisahkan biji dari alas (kertas putih) menggunakan OpenCV classic: deteksi kertas
-   alas, jarak warna Lab terhadap latar, ambang median + MAD, lalu watershed per gumpalan
-   untuk memisahkan biji yang bersentuhan. Deterministik, tidak ada model terlatih di
-   tahap ini.
-2. **`classify.py`** mengklasifikasi setiap potongan biji dengan model YOLO11n-cls.
-   Sebelum diklasifikasi, tiap potongan diproses melalui tiga langkah. Pertama, area di luar bentuk biji 
-   diubah jadi hitam. Potongan hasil segmentasi masih menyisakan kertas alas di pojoknya, terukur 28,6% 
-   sampai 37,6% dari tiap potongan, sedangkan pada posisi yang sama di data latih selalu hitam. Karena 
-   model memproses seluruh isi potongan, bagian kertas itu ikut memengaruhi hasil klasifikasi.
-   Kedua, potongan yang bentuknya memanjang diberi bingkai hitam di sisi pendeknya sampai berbentuk persegi, 
-   karena YOLO memotong bagian tengah gambar sebelum memprosesnya, jika tidak dipersegikan, ujung ujung 
-   biji akan ikut terpotong. Ketiga, channel hijau dikalikan dengan gain tetap untuk mendekatkan warna foto ke kondisi data latih.
-3. **`grade.py`** menghitung jumlah dan persentase per kelas, serta menyusun catatan
-   kalau ukuran sampel kecil atau jika ada biji yang tidak terbaca.
-
-Segmentasi dan klasifikasi adalah dua tahap terpisah. YOLO11n-cls adalah pengklasifikasi,
-bukan detektor biji kakao, sehingga bukan YOLO11n-cls yang menghasilkan kotak pembatas.
-
-## Endpoint
-
-### `POST /api/analyze`
-
-Multipart, field `files`, satu atau beberapa berkas gambar.
-Maksimal 50 berkas per analisis, maksimal 10 MB per berkas.
-
-Bentuk respons:
-
-```jsonc
-{
-  "ringkasan": {
-    "n_terbaca": 121,
-    "n_foto": 8,
-    "n_tidak_terbaca": 9,
-    "jumlah":  {"fermented": 21, "poorly_fermented": 100},
-    "persen":  {"fermented": 17, "poorly_fermented": 83},
-    "catatan": ["..."],
-    "disclaimer": "..."
-  },
-  "laporan": "versi teks polos",
-  "per_foto": [
-    {
-      "nama": "foto1.jpg",
-      "biji_terbaca": 15,
-      "biji_tidak_terbaca": 2,
-      "gumpalan": 0,
-      "serpihan": 0,
-      "kena_tepi": 2,
-      "luas_terbuang": 0.0,
-      "segmentasi_curiga": false,
-      "jumlah_kelas": {"fermented": 2, "poorly_fermented": 13},
-      "gambar": "<JPEG base64, tanpa awalan data URI>"
-    }
-  ],
-  "blocking_warning": []
-}
-```
-
-Label ditampilkan sebagai "Terfermentasi baik" dan "Kurang terfermentasi".
-Nilai internalnya adalah `fermented` dan `poorly_fermented`.
-
-`per_foto[].gambar` adalah foto yang sudah diberi kotak dan label, digambar dari pass
-deteksi yang sama dengan yang menghasilkan angkanya, jadi gambar dan hitungan tidak
-mungkin berbeda. Gumpalan biji yang gagal dipisahkan tidak dibuang dari hitungan, jumlahnya dilaporkan
-sebagai peringatan di bawah foto yang bersangkutan.
-
-Kode 422 dikembalikan kalau tidak ada satu pun biji terbaca di seluruh foto, karena
-kertas kosong dan deteksi yang gagal terlihat sama di angka total.
-
-### `GET /api/health`
-
-Melaporkan apakah model sudah dimuat. Dipakai healthcheck Docker Compose.
-
-## Model
-
-`backend/weights/best.pt` adalah pengklasifikasi biner YOLO11n-cls, dilatih pada dataset
-Mendeley `pcx7mj68yn` (Santos dkk.), varian `framed_and_centralized`. Delapan dari 14
-folder dipakai, 800 citra.
-
-Alur pelatihan, perbandingan komposisi data latih, dan batasan angkanya ada di
-`ml/cocoa.ipynb`.
-
-`ml/gate/` berisi evaluasi model pada 8 foto biji lokal: 121 label acuan, foto aslinya,
-dan salinan bernomor supaya tiap baris label bisa ditelusuri ke biji yang dimaksud.
-Label dikunci sebelum prediksi model dilihat. Rinciannya ada di `ml/gate/README.md`.
-
-Bobot bisa diganti lewat variabel lingkungan docker `KAKAO_WEIGHTS`. Model dimuat sekali saat
-startup, bukan per permintaan, dan nama kelasnya diperiksa terhadap `config.CLASS_NAMES`
-saat itu juga. Ketidakcocokan urutan kelas menghentikan proses startup, bukan menghasilkan
-angka yang salah diam diam.
-
-
-## Struktur folder
-
-```
-backend/
-  main.py              HTTP FastAPI layers
-  core/
-    config.py          konstanta pipeline
-    segment.py         pemisahan biji dari alas dengan OpenCV
-    classify.py        wrapper dari YOLO11n-cls
-    grade.py           penghitungan komposisi
-  weights/best.pt      bobot model
-  tests/images/        foto uji
-  requirements.txt
-  Dockerfile
-frontend/
-  index.html           seluruh User Interface, HTML/CSS/JS vanilla 
-  nginx.conf           penyajian statis dan proxy ke backend
-  Dockerfile
-ml/
-  cocoa.ipynb          notebook training
-  gate/
-    README.md          cara membaca evaluasi biji lokal
-    gate_labels.csv    121 label acuan
-    images/            8 foto asli
-    images_numbered/   8 foto yang sama dengan nomor biji
-docker-compose.yml
-```
-
-## Catatan teknis
-
-1. PyTorch dipasang dari indeks CPU di Dockerfile, bukan lewat `requirements.txt`, agar image
-tidak membawa dependency CUDA yang tidak diperlukan.
-
-2. `requirements.txt` memakai `opencv-python`, bukan versi headless. `ultralytics` bergantung
-pada varian non headless, dan memasang dua duanya bersamaan membuat dua package menulis ke directory
-`cv2/` yang sama.
-
-3. Konstanta di `config.py` diberi tag `SWEPT`, `REASONED`, dan `UNVALIDATED`.
-agar pembaca bisa membedakan nilai yang sudah diuji dari nilai yang masih dugaan.
-
-4. Timestamp pada log backend ditulis dalam WIB dengan offset tetap UTC+7, bukan mengikuti
-zona waktu kontainer.
-
-## Evaluation test suite
-
-Run from the repository root with the Python environment activated. Use `--task seg` for segmentation or `--task cls` for classification. Use `--split val` for validation and `--split test --final` only for the final test after model and parameter choices are fixed. Each run needs a unique `--run` ID.
-
-```bash
-python -m eval.run --task seg --split val --run SEG_example_val
-python -m eval.run --task cls --split val --model backend/weights/best.pt --run CLS_example_val
-python -m eval.run --task seg --split test --final --run SEG_example_test
-python -m eval.run --task cls --split test --final --model backend/weights/best.pt --run CLS_example_test
-```
-
-Results are saved under `eval/results/segmentation/<run>/` and `eval/results/classification/<run>/`, with reports, predictions, and run metadata. The combined final comparison is in `eval/results/final/`.
-
-App version: classifier FT_E, weights SHA256 `963200b87a498bff272d7ceecb79d2db67f28a7cfdf44feddb61b2ca13508e29`, `PAPER_WB_ENABLED = True`.
+The competition submission is tagged `final-submission`.
